@@ -1,0 +1,374 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Beach Picnic — Spot the Difference</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 18px;
+    font-family: "Trebuchet MS", Verdana, sans-serif;
+    background: linear-gradient(#bfe8f7, #fdf3d8);
+    color: #173a4d; text-align: center;
+  }
+  h1 { margin: 2px 0 4px; font-size: 34px; letter-spacing: .5px; }
+  .sub { margin: 0 0 12px; font-size: 16px; color: #33617a; }
+  .bar {
+    display: flex; gap: 14px; justify-content: center; align-items: center;
+    flex-wrap: wrap; margin-bottom: 12px; font-size: 18px; font-weight: bold;
+  }
+  .pill { background: #ffffffcc; border: 2px solid #7fc4de; border-radius: 999px; padding: 5px 16px; }
+  button {
+    font: inherit; font-size: 16px; font-weight: bold; cursor: pointer;
+    border: 2px solid #1b7fa8; border-radius: 999px; padding: 6px 18px;
+    background: #1b9ac9; color: #fff;
+  }
+  button:hover { background: #157fa8; }
+  .panels { display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; }
+  figure { margin: 0; }
+  figcaption { font-weight: bold; margin-top: 6px; color: #33617a; }
+  canvas {
+    background: #fff; border: 4px solid #ffffff; border-radius: 14px;
+    box-shadow: 0 6px 18px #0003; cursor: crosshair; outline: none;
+  }
+  canvas:focus { border-color: #ffb703; }
+  @keyframes shake {
+    0%, 100% { transform: translateX(0); }
+    25% { transform: translateX(-6px); }
+    75% { transform: translateX(6px); }
+  }
+  canvas.shake { animation: shake .28s ease-in-out 2; border-color: #e63946; }
+  #msg { min-height: 28px; font-size: 20px; font-weight: bold; margin-top: 12px; color: #0b6e4f; }
+  .help { color: #33617a; font-size: 14px; margin-top: 4px; }
+</style>
+</head>
+<body>
+<h1>🏖️ Beach Picnic</h1>
+<p class="sub">Two beach scenes look almost the same — find all <b>7 differences</b>!</p>
+<div class="bar">
+  <span class="pill">Found: <span id="found">0</span> / 7</span>
+  <span class="pill">Remaining: <span id="left">7</span></span>
+  <span class="pill">⏱ <span id="time">0:00</span></span>
+  <span class="pill">Mistakes: <span id="miss">0</span></span>
+  <button id="hint" type="button">💡 Hint</button>
+  <button id="restart" type="button">↻ Restart</button>
+</div>
+<div class="panels">
+  <figure>
+    <canvas id="leftPic" width="560" height="420" tabindex="0" aria-label="Left beach picture"></canvas>
+    <figcaption>Picture A</figcaption>
+  </figure>
+  <figure>
+    <canvas id="rightPic" width="560" height="420" tabindex="0" aria-label="Right beach picture"></canvas>
+    <figcaption>Picture B</figcaption>
+  </figure>
+</div>
+<div id="msg" role="status"></div>
+<p class="help">Click a difference on either picture. Keyboard: click a picture to focus it,
+move the ring with the arrow keys, press Enter to mark.</p>
+
+<script>
+"use strict";
+// The seven differences. x/y are canvas coordinates (560x420) of each spot,
+// the same in both pictures; picture B carries each change.
+const DIFFS = [
+  { x: 150, y: 205, r: 62, label: "umbrella stripes turn blue" },
+  { x: 455, y: 78,  r: 40, label: "a seagull is missing" },
+  { x: 395, y: 168, r: 42, label: "the sailboat flag flips" },
+  { x: 492, y: 368, r: 36, label: "an extra starfish appears" },
+  { x: 330, y: 352, r: 58, label: "towel stripes become dots" },
+  { x: 228, y: 330, r: 40, label: "the sunglasses vanish" },
+  { x: 66,  y: 150, r: 66, label: "the palm leans the other way" },
+];
+
+const found = new Set();
+let mistakes = 0;
+let seconds = 0;
+let timer = null;
+let hintSpot = null;
+let cursor = { x: 280, y: 210, side: 0, show: false };
+
+const canvases = [document.getElementById("leftPic"), document.getElementById("rightPic")];
+const ctxs = canvases.map((c) => c.getContext("2d"));
+
+function circle(g, x, y, r, fill) {
+  g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2);
+  if (fill) { g.fillStyle = fill; g.fill(); }
+}
+function ellipse(g, x, y, rx, ry, fill) {
+  g.beginPath(); g.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  g.fillStyle = fill; g.fill();
+}
+function poly(g, pts, fill) {
+  g.beginPath();
+  pts.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
+  g.closePath(); g.fillStyle = fill; g.fill();
+}
+function line(g, x1, y1, x2, y2, stroke, width) {
+  g.beginPath(); g.moveTo(x1, y1); g.lineTo(x2, y2);
+  g.strokeStyle = stroke; g.lineWidth = width; g.lineCap = "round"; g.stroke();
+}
+
+function drawSky(g) {
+  const grad = g.createLinearGradient(0, 0, 0, 240);
+  grad.addColorStop(0, "#7fd4f2"); grad.addColorStop(1, "#dff6fd");
+  g.fillStyle = grad; g.fillRect(0, 0, 560, 245);
+  circle(g, 505, 52, 40, "rgba(255,217,59,.25)");
+  circle(g, 505, 52, 30, "#ffd93b");
+  for (const [x, y, s] of [[110, 52, 1], [300, 38, .8], [420, 96, .65]]) {
+    ellipse(g, x, y, 42 * s, 16 * s, "#ffffff");
+    ellipse(g, x + 30 * s, y + 5 * s, 34 * s, 13 * s, "#ffffff");
+    ellipse(g, x - 32 * s, y + 6 * s, 30 * s, 12 * s, "#ffffff");
+  }
+}
+
+function drawSea(g) {
+  const grad = g.createLinearGradient(0, 190, 0, 300);
+  grad.addColorStop(0, "#1b9ac9"); grad.addColorStop(1, "#57c7e3");
+  g.fillStyle = grad; g.fillRect(0, 195, 560, 105);
+  g.strokeStyle = "rgba(255,255,255,.75)"; g.lineWidth = 3;
+  for (let i = 0; i < 9; i++) {
+    const y = 212 + i * 10, x = (i * 67) % 500;
+    g.beginPath(); g.moveTo(x, y);
+    g.quadraticCurveTo(x + 18, y - 6, x + 36, y); g.stroke();
+  }
+  g.fillStyle = "#f7e3ac"; g.fillRect(0, 292, 560, 128);
+  g.fillStyle = "#ffffff"; g.fillRect(0, 288, 560, 9);
+  for (let i = 0; i < 40; i++) {
+    circle(g, (i * 137) % 560, 308 + ((i * 53) % 104), 2, "#e8cf8f");
+  }
+}
+
+function drawPalm(g, lean) {
+  const topX = 66 + lean * 34;
+  g.strokeStyle = "#8a5a33"; g.lineWidth = 13; g.lineCap = "round";
+  g.beginPath(); g.moveTo(66, 300);
+  g.quadraticCurveTo(66 + lean * 10, 215, topX, 140); g.stroke();
+  g.strokeStyle = "#2e9e5b"; g.lineWidth = 8;
+  for (const a of [-2.6, -2.0, -1.4, -0.8, -0.2, 0.35]) {
+    const ex = topX + Math.cos(a) * 72, ey = 138 + Math.sin(a) * 44 + 26;
+    g.beginPath(); g.moveTo(topX, 138);
+    g.quadraticCurveTo(topX + Math.cos(a) * 44, 138 + Math.sin(a) * 44 - 16, ex, ey);
+    g.stroke();
+  }
+  circle(g, topX - 9, 146, 8, "#6b4423");
+  circle(g, topX + 10, 148, 8, "#6b4423");
+}
+
+function drawUmbrella(g, stripe) {
+  line(g, 150, 300, 150, 205, "#8a5a33", 6);
+  for (let i = 0; i < 6; i++) {
+    const a1 = Math.PI + (i * Math.PI) / 6;
+    const a2 = Math.PI + ((i + 1) * Math.PI) / 6;
+    poly(g, [[150, 205],
+             [150 + Math.cos(a1) * 86, 205 + Math.sin(a1) * 58],
+             [150 + Math.cos(a2) * 86, 205 + Math.sin(a2) * 58]],
+         i % 2 ? "#ffffff" : stripe);
+  }
+  circle(g, 150, 142, 6, stripe);
+}
+
+function drawBoat(g, flagDir) {
+  poly(g, [[362, 196], [428, 196], [414, 214], [374, 214]], "#b5522d");
+  line(g, 395, 196, 395, 128, "#6b4423", 5);
+  poly(g, [[398, 132], [398, 190], [428, 190]], "#ffffff");
+  poly(g, [[392, 140], [392, 190], [368, 190]], "#ffe9a8");
+  poly(g, [[395, 128], [395 + flagDir * 26, 136], [395, 144]], "#e63946");
+}
+
+function drawGull(g, x, y, s) {
+  g.strokeStyle = "#33566b"; g.lineWidth = 3.5; g.lineCap = "round";
+  g.beginPath(); g.moveTo(x - 18 * s, y);
+  g.quadraticCurveTo(x - 6 * s, y - 11 * s, x, y);
+  g.quadraticCurveTo(x + 6 * s, y - 11 * s, x + 18 * s, y); g.stroke();
+  ellipse(g, x, y + 3 * s, 9 * s, 5 * s, "#ffffff");
+  circle(g, x + 10 * s, y, 4.5 * s, "#ffffff");
+  poly(g, [[x + 14 * s, y], [x + 21 * s, y + 2 * s], [x + 14 * s, y + 4 * s]], "#f4a259");
+}
+
+function drawTowel(g, dots) {
+  g.save();
+  g.translate(330, 352); g.rotate(-0.06);
+  g.fillStyle = "#ff8fab"; g.fillRect(-72, -30, 144, 60);
+  g.strokeStyle = "#e05d83"; g.lineWidth = 3; g.strokeRect(-72, -30, 144, 60);
+  if (dots) {
+    for (let i = 0; i < 6; i++) for (let j = 0; j < 3; j++)
+      circle(g, -56 + i * 22, -18 + j * 18, 6, "#ffffff");
+  } else {
+    g.fillStyle = "#ffffff";
+    for (let i = 0; i < 5; i++) g.fillRect(-72, -24 + i * 12, 144, 6);
+  }
+  g.restore();
+  g.fillStyle = "#c98a4b"; g.fillRect(414, 330, 52, 36);
+  g.fillStyle = "#a96f36"; g.fillRect(414, 330, 52, 9);
+  g.strokeStyle = "#8a5a33"; g.lineWidth = 4;
+  g.beginPath(); g.arc(440, 330, 18, Math.PI, 0); g.stroke();
+  circle(g, 428, 324, 8, "#e63946");
+}
+
+function drawSunglasses(g) {
+  circle(g, 212, 330, 15, "rgba(34,34,59,.85)");
+  circle(g, 246, 330, 15, "rgba(34,34,59,.85)");
+  line(g, 227, 328, 231, 328, "#22223b", 4);
+  line(g, 197, 326, 182, 316, "#22223b", 4);
+  line(g, 261, 326, 276, 316, "#22223b", 4);
+  line(g, 204, 322, 216, 336, "rgba(255,255,255,.7)", 3);
+}
+
+function drawStarfish(g, x, y, r, fill) {
+  const pts = [];
+  for (let i = 0; i < 10; i++) {
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const rad = i % 2 ? r * 0.45 : r;
+    pts.push([x + Math.cos(a) * rad, y + Math.sin(a) * rad]);
+  }
+  poly(g, pts, fill);
+  circle(g, x, y, 3, "rgba(255,255,255,.55)");
+}
+
+function drawScene(g, side) {
+  const b = side === 1;
+  drawSky(g);
+  drawSea(g);
+  drawBoat(g, b ? -1 : 1);
+  drawGull(g, 250, 84, 1);
+  drawGull(g, 330, 112, 0.8);
+  if (!b) drawGull(g, 455, 78, 1.05);
+  drawPalm(g, b ? -1 : 1);
+  drawUmbrella(g, b ? "#2a7fff" : "#e63946");
+  drawTowel(g, b);
+  if (!b) drawSunglasses(g);
+  drawStarfish(g, 120, 378, 17, "#f4845f");
+  if (b) drawStarfish(g, 492, 368, 18, "#f4845f");
+  ellipse(g, 505, 318, 20, 12, "#ffd6e0");
+  for (let i = -2; i <= 2; i++) line(g, 505, 330, 505 + i * 8, 310, "#e58bb1", 2.5);
+  circle(g, 60, 388, 15, "#ffffff");
+  poly(g, [[60, 373], [74, 380], [66, 400], [52, 398]], "#e63946");
+  poly(g, [[60, 373], [46, 382], [52, 398]], "#2a7fff");
+}
+
+function render() {
+  ctxs.forEach((g, side) => {
+    drawScene(g, side);
+    for (const i of found) {
+      const d = DIFFS[i];
+      g.beginPath(); g.arc(d.x, d.y, d.r * 0.72, 0, Math.PI * 2);
+      g.strokeStyle = "#0b6e4f"; g.lineWidth = 5; g.stroke();
+      g.beginPath(); g.arc(d.x, d.y, d.r * 0.72, 0, Math.PI * 2);
+      g.strokeStyle = "rgba(255,255,255,.65)"; g.lineWidth = 2; g.stroke();
+    }
+    if (hintSpot && performance.now() < hintSpot.until) {
+      const pulse = 30 + 10 * Math.sin(performance.now() / 140);
+      g.beginPath(); g.arc(hintSpot.x, hintSpot.y, pulse, 0, Math.PI * 2);
+      g.strokeStyle = "#ff9f1c"; g.lineWidth = 5; g.setLineDash([9, 7]); g.stroke();
+      g.setLineDash([]);
+    }
+    if (cursor.show && cursor.side === side) {
+      g.beginPath(); g.arc(cursor.x, cursor.y, 26, 0, Math.PI * 2);
+      g.strokeStyle = "#7b2cbf"; g.lineWidth = 4; g.stroke();
+      line(g, cursor.x - 8, cursor.y, cursor.x + 8, cursor.y, "#7b2cbf", 3);
+      line(g, cursor.x, cursor.y - 8, cursor.x, cursor.y + 8, "#7b2cbf", 3);
+    }
+  });
+  document.getElementById("found").textContent = found.size;
+  document.getElementById("left").textContent = DIFFS.length - found.size;
+  document.getElementById("miss").textContent = mistakes;
+}
+
+function say(text) { document.getElementById("msg").textContent = text; }
+
+function startTimer() {
+  if (timer) return;
+  timer = setInterval(() => {
+    seconds++;
+    const m = Math.floor(seconds / 60);
+    const s = String(seconds % 60).padStart(2, "0");
+    document.getElementById("time").textContent = m + ":" + s;
+  }, 1000);
+}
+
+function guess(x, y) {
+  startTimer();
+  const hit = DIFFS.findIndex((d, i) =>
+    !found.has(i) && Math.hypot(d.x - x, d.y - y) <= d.r);
+  if (hit >= 0) {
+    found.add(hit);
+    hintSpot = null;
+    if (found.size === DIFFS.length) {
+      clearInterval(timer); timer = null;
+      say("🎉 You found all 7 differences in " +
+          document.getElementById("time").textContent +
+          " with " + mistakes + " mistake" + (mistakes === 1 ? "" : "s") + "!");
+    } else {
+      say("✔ Found one: " + DIFFS[hit].label + ". " +
+          (DIFFS.length - found.size) + " to go!");
+    }
+  } else if (DIFFS.some((d, i) => found.has(i) && Math.hypot(d.x - x, d.y - y) <= d.r)) {
+    say("That one is already circled — keep looking!");
+  } else {
+    mistakes++;
+    say("✘ Not a difference. Look again…");
+    canvases.forEach((c) => {
+      c.classList.remove("shake");
+      void c.offsetWidth;              // restart the animation
+      c.classList.add("shake");
+    });
+  }
+  render();
+}
+
+canvases.forEach((canvas, side) => {
+  canvas.addEventListener("click", (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const x = (ev.clientX - rect.left) * (canvas.width / rect.width);
+    const y = (ev.clientY - rect.top) * (canvas.height / rect.height);
+    cursor = { x, y, side, show: false };
+    guess(x, y);
+  });
+  canvas.addEventListener("focus", () => { cursor.side = side; cursor.show = true; render(); });
+  canvas.addEventListener("blur", () => { cursor.show = false; render(); });
+  canvas.addEventListener("keydown", (ev) => {
+    const step = ev.shiftKey ? 28 : 12;
+    if (ev.key === "ArrowLeft") cursor.x = Math.max(10, cursor.x - step);
+    else if (ev.key === "ArrowRight") cursor.x = Math.min(550, cursor.x + step);
+    else if (ev.key === "ArrowUp") cursor.y = Math.max(10, cursor.y - step);
+    else if (ev.key === "ArrowDown") cursor.y = Math.min(410, cursor.y + step);
+    else if (ev.key === "Enter" || ev.key === " ") guess(cursor.x, cursor.y);
+    else return;
+    ev.preventDefault();
+    cursor.side = side; cursor.show = true;
+    render();
+  });
+});
+
+document.getElementById("hint").addEventListener("click", () => {
+  const rest = DIFFS.map((d, i) => i).filter((i) => !found.has(i));
+  if (!rest.length) { say("Nothing left to hint — you found them all!"); return; }
+  const d = DIFFS[rest[Math.floor(Math.random() * rest.length)]];
+  hintSpot = { x: d.x, y: d.y, until: performance.now() + 2600 };
+  mistakes++;
+  say("💡 Watch the orange ring… (hint counted as a mistake)");
+  const tick = () => {
+    render();
+    if (hintSpot && performance.now() < hintSpot.until) requestAnimationFrame(tick);
+  };
+  tick();
+});
+
+document.getElementById("restart").addEventListener("click", () => {
+  found.clear(); mistakes = 0; seconds = 0; hintSpot = null;
+  clearInterval(timer); timer = null;
+  document.getElementById("time").textContent = "0:00";
+  say("Fresh start — find the 7 differences!");
+  render();
+});
+
+// ?demo=N pre-marks the first N differences, for honest screenshots of real play.
+const demo = Number(new URLSearchParams(location.search).get("demo") || 0);
+for (let i = 0; i < Math.min(demo, DIFFS.length); i++) found.add(i);
+if (demo > 0) say("✔ " + found.size + " found, " + (DIFFS.length - found.size) + " remaining.");
+render();
+</script>
+</body>
+</html>
